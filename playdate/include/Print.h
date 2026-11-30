@@ -85,6 +85,9 @@ class Print {
 
 class Stream : public Print {
  public:
+  void setTimeout(unsigned long timeout) { _timeout = timeout; }
+  unsigned long getTimeout() const { return _timeout; }
+
   virtual int available() { return 0; }
   virtual int read() { return -1; }
   virtual int peek() { return -1; }
@@ -93,6 +96,9 @@ class Stream : public Print {
     (void)length;
     return 0;
   }
+
+ protected:
+  unsigned long _timeout = 1000;
 };
 
 class Printable {

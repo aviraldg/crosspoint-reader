@@ -32,9 +32,8 @@ struct HttpTelemetry {
 PlaydateAPI* pd();
 void setPlaydateAPI(PlaydateAPI* api);
 
-// Yields the current Playdate updateCallback frame back to Playdate OS (when
-// called from inside updateCallback) and pumps input when synchronous callers
-// wait on cooperative Playdate OS callbacks, dialogs, or network I/O.
+// Yields the current Playdate updateCallback frame back to Playdate OS and
+// refreshes the idle-sleep timer without advancing MappedInputManager edges.
 void pumpMainLoop();
 
 // True when the current frame's BTN_UP or BTN_DOWN edge was synthesized from a

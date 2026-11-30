@@ -2,8 +2,8 @@
 """Automated PlaydateSimulator network + memory telemetry stress test.
 
 Starts a local multi-threaded HTTP test server exercising:
-  1. Chunked Transfer-Encoding XML feeds (no Content-Length) via both
-     SecureHttpClient and HttpDownloader::fetchUrl
+  1. Chunked Transfer-Encoding and close-delimited XML feeds (no Content-Length)
+     via both SecureHttpClient and HttpDownloader::fetchUrl
   2. Fixed Content-Length binary downloads (128 KB) verified by SHA-256
   3. Multi-hop 302 redirects
   4. Mid-body TCP disconnect + HTTP 206 Range resume via
@@ -30,6 +30,7 @@ import signal
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Any
@@ -103,6 +104,18 @@ def make_handler(state: StressServerState):
                     time.sleep(0.015)
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
+                self.close_connection = True
+                return
+
+            if self.path == "/opds/close_delimited.xml":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/atom+xml; charset=utf-8")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                for part in CHUNKED_CHUNKS:
+                    self.wfile.write(part)
+                    self.wfile.flush()
+                    time.sleep(0.01)
                 self.close_connection = True
                 return
 
@@ -256,6 +269,7 @@ class SimulatorHarness:
         self.crosspoint_dir = self.data_dir / ".crosspoint"
         self.permissions_file = self.data_dir / "Permissions"
         self._orig_permissions: bytes | None = None
+        self._xdg_config_tmpdir: tempfile.TemporaryDirectory[str] | None = None
         self.proc: subprocess.Popen[bytes] | None = None
         self._pty_master_fd: int | None = None
         self.lines: list[str] = []
@@ -267,8 +281,13 @@ class SimulatorHarness:
         self.crosspoint_dir.mkdir(parents=True, exist_ok=True)
         if self.permissions_file.exists():
             self._orig_permissions = self.permissions_file.read_bytes()
-        perm_text = f"net+\nnet+127.0.0.1:{self.server_port}\n"
+        perm_text = "net+\n"
         self.permissions_file.write_text(perm_text, encoding="utf-8")
+
+        self._xdg_config_tmpdir = tempfile.TemporaryDirectory(prefix="cp-pdsim-cfg-")
+        sim_ini = Path(self._xdg_config_tmpdir.name) / "Playdate Simulator" / "Playdate Simulator.ini"
+        sim_ini.parent.mkdir(parents=True, exist_ok=True)
+        sim_ini.write_text("ShowElist=0\nShowConsole=0\nPauseInBackground=0\n", encoding="utf-8")
 
         cmd_file = self.crosspoint_dir / ".sim-cmd.txt"
         if cmd_file.exists():
@@ -290,6 +309,9 @@ class SimulatorHarness:
                 self.permissions_file.unlink()
         else:
             self.permissions_file.write_bytes(self._orig_permissions)
+        if self._xdg_config_tmpdir is not None:
+            self._xdg_config_tmpdir.cleanup()
+            self._xdg_config_tmpdir = None
 
     def _build_simulator_command(self) -> list[str]:
         sim_bin = self.sdk_path / "bin" / "PlaydateSimulator"
@@ -339,6 +361,8 @@ class SimulatorHarness:
         self._prepare_permissions()
         env = os.environ.copy()
         env["PLAYDATE_SDK_PATH"] = str(self.sdk_path)
+        assert self._xdg_config_tmpdir is not None
+        env["XDG_CONFIG_HOME"] = self._xdg_config_tmpdir.name
         cmd = self._build_simulator_command()
         master_fd, slave_fd = pty.openpty()
         self._pty_master_fd = master_fd
@@ -489,7 +513,7 @@ def run_stress_suite(sdk_path: Path, pdx_path: Path) -> int:
         assert boot_diag["stackCanaryOk"] is True
         assert boot_diag["stackSize"] > 0
 
-        # 1. Chunked Transfer-Encoding XML feed (SecureHttpClient + HttpDownloader::fetchUrl)
+        # 1. Chunked + close-delimited XML feeds (SecureHttpClient + HttpDownloader::fetchUrl)
         kind, res, data = harness.run_relay({"url": f"{base_url}/opds/chunked.xml"})
         assert kind == "OK" and res["status"] == 200, f"Chunked relay failed: {res}"
         assert data == CHUNKED_BODY, f"Chunked body mismatch ({len(data)} vs {len(CHUNKED_BODY)})"
@@ -499,7 +523,17 @@ def run_stress_suite(sdk_path: Path, pdx_path: Path) -> int:
         )
         assert kind == "OK" and res["status"] == 200, f"downloader_url chunked failed: {res}"
         assert data == CHUNKED_BODY, "downloader_url chunked payload mismatch"
-        print("[TEST] [1/6] Chunked Transfer-Encoding XML feeds passed")
+
+        kind, res, data = harness.run_relay({"url": f"{base_url}/opds/close_delimited.xml"})
+        assert kind == "OK" and res["status"] == 200, f"Close-delimited relay failed: {res}"
+        assert data == CHUNKED_BODY, f"Close-delimited body mismatch ({len(data)} vs {len(CHUNKED_BODY)})"
+
+        kind, res, data = harness.run_relay(
+            {"url": f"{base_url}/opds/close_delimited.xml", "mode": "downloader_url"}
+        )
+        assert kind == "OK" and res["status"] == 200, f"downloader_url close-delimited failed: {res}"
+        assert data == CHUNKED_BODY, "downloader_url close-delimited payload mismatch"
+        print("[TEST] [1/6] Chunked + close-delimited XML feeds passed")
 
         # 2. Fixed Content-Length 128 KB binary download
         fixed_dest = "/Books/.sim_fixed.bin"

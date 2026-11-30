@@ -97,30 +97,16 @@ EpdFont ui12RegularFont(&ubuntu_12_regular);
 EpdFont ui12BoldFont(&ubuntu_12_bold);
 EpdFontFamily ui12FontFamily(12, &ui12RegularFont, &ui12BoldFont);
 
-// Restart/frontlight hooks called by activities when leaving heavy screens
-void silentRestart() {
-  activityManager.goHome();
-  activityManager.requestUpdate();
-}
+// ESP32 silent-restart hooks exist to reboot and defragment DRAM on non-PSRAM
+// boards after Wi-Fi sessions; callers have already queued their normal
+// ActivityManager transition (finish(), goToReader(), etc.) or fall through to it.
+void silentRestart() {}
 
-void silentRestartToReader() {
-  if (!APP_STATE.openEpubPath.empty() && Storage.exists(APP_STATE.openEpubPath.c_str())) {
-    activityManager.goToReader(APP_STATE.openEpubPath);
-  } else {
-    activityManager.goHome();
-  }
-  activityManager.requestUpdate();
-}
+void silentRestartToReader() {}
 
-void silentRestartToSettings() {
-  activityManager.goToSettings();
-  activityManager.requestUpdate();
-}
+void silentRestartToSettings() {}
 
-void silentRestartToJoinNetwork() {
-  activityManager.goHome();
-  activityManager.requestUpdate();
-}
+void silentRestartToJoinNetwork() {}
 
 void restartToHomeAfterStorageHandoff() {
   activityManager.goHome();
@@ -660,10 +646,16 @@ void pumpMainLoop() {
     gInFiber = true;
   }
 #endif
-  mappedInputManager.update();
-  if (gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.rawInputActive()) {
-    gLastActivityTimeMs = millis();
-    powerManager.setPowerSaving(false);
+  PlaydateAPI* pdApi = playdate_hal::pd();
+  if (pdApi && pdApi->system && pdApi->system->getButtonState) {
+    PDButtons current = static_cast<PDButtons>(0);
+    PDButtons pushed = static_cast<PDButtons>(0);
+    PDButtons released = static_cast<PDButtons>(0);
+    pdApi->system->getButtonState(&current, &pushed, &released);
+    if ((current | pushed | released) != 0 || gpio.rawInputActive()) {
+      gLastActivityTimeMs = millis();
+      powerManager.setPowerSaving(false);
+    }
   }
 }
 
